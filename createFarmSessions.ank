@@ -397,6 +397,15 @@ func SleepUntilTomorrow() {
     Sleep(secs * 1000)
 }
 
+// Started by orchestrator.ank with {"once": true}: create once and stop (the orchestrator picks the time)
+try {
+    params = ScriptParams()
+    if params != nil && params["once"] == true {
+        repeatDaily = false
+    }
+} catch {
+}
+
 for {
     CreateAll()
     if !repeatDaily {

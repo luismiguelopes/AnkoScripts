@@ -22,6 +22,8 @@ longPauseMax = 180000
 // Recall: true = cancel each fleet halfway so it flies back home on its own. One common return
 // time is picked at random between returnFromHour and returnToHour (server time) and every fleet
 // aims for it +/- returnSpread minutes, so they all land close together. false = fleets stay parked.
+// The script itself does the recalls (CancelFleet), so it keeps running until the last one and the
+// account must be online at those times. Every recall that fails is sent to Telegram/Discord.
 useRecall = true
 returnFromHour = 7
 returnToHour = 8
@@ -170,6 +172,33 @@ func LoadAllResources(fleet, celestial, ships) {
     return Floor(m) + Floor(c) + Floor(d)
 }
 
+func SameSpot(a, b) {
+    return a.Galaxy == b.Galaxy && a.System == b.System && a.Position == b.Position && a.Type == b.Type
+}
+
+// Turns around the PARK fleet flying from `from` to `to`. Returns "" when done, otherwise the reason.
+// The fleet is looked up in GetFleets() at recall time (origins are unique in a run).
+func RecallFleet(from, to) {
+    flights, _ = GetFleets()
+    for f in flights {
+        if f.ReturnFlight || f.Mission != PARK {
+            continue
+        }
+        if !SameSpot(f.Origin, from) || !SameSpot(f.Destination, to) {
+            continue
+        }
+        if !f.IsCancellable() {
+            return "fleet can not be recalled"
+        }
+        err = CancelFleet(f.ID)
+        if err != nil {
+            return "" + err
+        }
+        return ""
+    }
+    return "fleet not found in the air (already landed?)"
+}
+
 // Marks the moon at a coordinate as used
 func MarkUsed(coord) {
     for m in GetCachedMoons() {
@@ -205,14 +234,32 @@ if windowStart < GetTimestamp() + 3600 {
 windowEnd = windowStart + (returnToHour - returnFromHour) * 3600
 returnTarget = Random(windowStart, windowEnd)
 
+// Started by orchestrator.ank: {"homeworldOnly": true, "returnAt": timestamp} sends only the
+// homeworld and lands it at that time instead of the returnFromHour-returnToHour window
+homeworldOnly = false
+try {
+    params = ScriptParams()
+    if params != nil {
+        if params["returnAt"] != nil {
+            returnTarget = params["returnAt"]
+        }
+        if params["homeworldOnly"] == true {
+            homeworldOnly = true
+        }
+    }
+} catch {
+}
+
 // Origins in random order, like a human clicking around
 origins = []
-if includePlanets {
+if homeworldOnly {
+    origins += GetHomeWorld().Coordinate
+} else if includePlanets {
     for p in GetCachedPlanets() {
         origins += p.Coordinate
     }
 }
-if includeMoons {
+if includeMoons && !homeworldOnly {
     for m in GetCachedMoons() {
         origins += m.Coordinate
     }
@@ -232,6 +279,7 @@ if useRecall {
 Notify("report", "🛡️ Fleetsave to moons in " + ShortDur(startIn) + ": " + len(origins) + " origins, galaxies +/-1..2, " + modeText)
 Sleep(startIn * 1000)
 
+pendingRecalls = []     // [recallAtTimestamp, originCoord, destCoord]
 sent = 0
 skipped = 0
 failed = 0
@@ -261,17 +309,17 @@ for origin in origins {
 
     secs, _ = FlightTime(origin, dest, fleetSpeed, ships, PARK, 0)
 
-    // Recall: away time = 2 x time until cancel, so cancel halfway to the chosen return time.
-    // SetRecallIn makes the bot do the cancel itself, the script does not have to stay running.
+    // Recall: away time = 2 x time until cancel, so cancel halfway to the chosen return time
     recallText = ""
-    recallIn = 0
+    doRecall = false
+    returnAt = 0
     if useRecall {
         returnAt = returnTarget + Random(-returnSpread * 60, returnSpread * 60)
         recallIn = Floor((returnAt - GetTimestamp()) / 2)
         if recallIn + 300 < secs {
+            doRecall = true
             recallText = " | back ~" + HourText(returnAt)
         } else {
-            recallIn = 0
             recallText = " | ⚠️ too short to recall, stays parked"
         }
     }
@@ -285,9 +333,6 @@ for origin in origins {
     if sendResources {
         LoadAllResources(fleet, GetCachedCelestial(origin), ships)
     }
-    if recallIn > 0 {
-        fleet.SetRecallIn(recallIn)
-    }
     Sleep(Random(1500, 4000))       // "checking the fleet screen"
     fleet, err = fleet.SendNow()
 
@@ -300,6 +345,11 @@ for origin in origins {
 
     MarkUsed(dest)
     sent = sent + 1
+    if doRecall {
+        // Halfway between the real departure and the return time
+        departed = GetTimestamp()
+        pendingRecalls += [[Floor((departed + returnAt) / 2), origin, dest]]
+    }
     line = "" + origin + " ➡️ 🌙 " + dest + " (" + ShortDur(secs) + ")" + recallText
     summary += line
     Notify("info", line)
@@ -315,3 +365,47 @@ for line in summary {
     report = report + "\n" + line
 }
 Notify("report", report)
+
+// Recalls, earliest first: the script sleeps until each one and cancels the fleet itself
+recalled = 0
+recallFailed = 0
+recallLines = []
+for len(pendingRecalls) > 0 {
+    next = 0
+    for i = 1; i < len(pendingRecalls); i++ {
+        if pendingRecalls[i][0] < pendingRecalls[next][0] {
+            next = i
+        }
+    }
+    r = pendingRecalls[next]
+    rest = []
+    for i = 0; i < len(pendingRecalls); i++ {
+        if i != next {
+            rest += [pendingRecalls[i]]
+        }
+    }
+    pendingRecalls = rest
+
+    wait = r[0] - GetTimestamp()
+    if wait > 0 {
+        Notify("info", "Next recall " + r[1] + " ➡️ " + r[2] + " in " + ShortDur(wait))
+        Sleep(wait * 1000)
+    }
+    reason = RecallFleet(r[1], r[2])
+    if reason == "" {
+        recalled = recalled + 1
+        Notify("info", "↩️ " + r[1] + " ➡️ " + r[2] + " recalled")
+    } else {
+        recallFailed = recallFailed + 1
+        line = "" + r[1] + " ➡️ " + r[2] + ": " + reason
+        recallLines += line
+        Notify("warn", "⚠️ Recall failed " + line)
+    }
+}
+if useRecall && recalled + recallFailed > 0 {
+    report = "↩️ Fleetsave recalls done. Recalled: " + recalled + " | Failed: " + recallFailed
+    for line in recallLines {
+        report = report + "\n" + line
+    }
+    Notify("report", report)
+}

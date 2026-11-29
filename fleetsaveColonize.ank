@@ -16,11 +16,11 @@ maxDestinationTries = 6         // when a destination is refused (e.g. player in
                                 // the other targetPositions in the same system first, then the systems next to it
 
 // Return time: one common time is picked at random between returnFromHour and returnToHour
-// (server time, the next window at least 1h away) and every fleet aims for it +/- returnSpread minutes.
+// (bot's clock, which must match the game's; the next window at least 1h away) and every fleet
+// aims for it +/- returnSpread minutes. Summer/winter time is followed automatically.
 returnFromHour = 10
 returnToHour = 11
 returnSpread = 5                // minutes
-timezoneOffsetHours = 1         // server time minus UTC
 
 // Search space
 numGalaxies = 5
@@ -140,9 +140,22 @@ func Pad2(n) {
     return "" + n
 }
 
-// "HH:MM" (server time) of a timestamp
+// Timestamp of the next hour:00 on the bot's clock
+func NextAt(hour) {
+    t, err = GetNextDatetimeAt(hour, 0, 0)
+    if err != nil {
+        Notify("error", "GetNextDatetimeAt(" + hour + ") failed: " + err)
+        return GetTimestamp()
+    }
+    return t.Unix()
+}
+
+// Bot's clock minus UTC, in seconds (from when its next midnight falls in UTC)
+clockOffsetSecs = (86400 - NextAt(0) % 86400) % 86400
+
+// "HH:MM" (bot's clock) of a timestamp
 func HourText(ts) {
-    secOfDay = (ts + timezoneOffsetHours * 3600) % 86400
+    secOfDay = (ts + clockOffsetSecs) % 86400
     return Pad2(Floor(secOfDay / 3600)) + ":" + Pad2(Floor((secOfDay % 3600) / 60))
 }
 
@@ -326,6 +339,77 @@ func PlanRoute(origin, ships, returnAt) {
             break
         }
     }
+    if best == nil || best[4] > tolerance {
+        off = "no route"
+        if best != nil { off = "" + Round(best[4] / 60) + " min off" }
+        Notify("info", "" + origin + ": estimate missed (" + off + "), searching with real flight times")
+        best = RefineRoute(origin, ships, returnAt, best)
+    }
+    return best
+}
+
+// First usable targetPosition in a system, or nil
+func DestAt(origin, g, sys) {
+    for pos in targetPositions {
+        if IsUsable(origin, g, sys, pos) {
+            return NewCoordinate(g, sys, pos, PLANET_TYPE)
+        }
+    }
+    return nil
+}
+
+// Fallback when the model misses (universes that skip empty systems make the real distance
+// uneven): the flight time only grows with the systems travelled, so a binary search on the
+// system offset with real FlightTime (one request per probe, ~10 per direction) closes in on returnAt.
+func RefineRoute(origin, ships, returnAt, best) {
+    tolerance = toleranceMinutes * 60
+    need = (returnAt - GetTimestamp() - departureLagSecs) / 2
+    for dir in [1, -1] {
+        near = DestAt(origin, origin.Galaxy, Wrap(origin.System + dir, numSystems))
+        far = DestAt(origin, origin.Galaxy, Wrap(origin.System + dir * maxSystemOffset, numSystems))
+        if near == nil || far == nil {
+            continue
+        }
+        // slowest speed whose one-way times (nearest .. farthest system) contain the target
+        speed = -1
+        for s in SpeedList() {
+            tn, _ = FlightTime(origin, near, s, ships, COLONIZE)
+            tf, _ = FlightTime(origin, far, s, ships, COLONIZE)
+            if tn > 0 && tn <= need && need <= tf {
+                speed = s
+                break
+            }
+        }
+        if speed < 0 {
+            continue
+        }
+        lo = 1
+        hi = maxSystemOffset
+        for hi - lo > 1 {
+            mid = Floor((lo + hi) / 2)
+            dest = DestAt(origin, origin.Galaxy, Wrap(origin.System + dir * mid, numSystems))
+            if dest == nil {
+                lo = mid
+                continue
+            }
+            r = BestSpeed(origin, dest, ships, returnAt)
+            if r != nil && (best == nil || r[4] < best[4]) {
+                best = r
+            }
+            if best != nil && best[4] <= tolerance {
+                return best
+            }
+            t, _ = FlightTime(origin, dest, speed, ships, COLONIZE)
+            if t <= 0 {
+                break
+            }
+            if t < need {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+    }
     return best
 }
 
@@ -352,6 +436,10 @@ func FleetSave(origin, returnAt) {
     alternatives = []
     tries = 0
     sentOk = false
+    // declared here: variables first set inside the loop do not exist after it
+    dest = nil
+    speed = 0
+    oneWay = 0
     for !sentOk {
         dest = plan[0]
         speed = plan[1]
@@ -404,14 +492,21 @@ func OriginKey(c) {
 }
 
 // Next return window: today if it is still at least 1h away, otherwise tomorrow
-year, month, day = Date()
-dayStart = Unix(0, 0).AddDate(year - 1970, month - 1, day - 1).Unix()
-windowStart = dayStart + returnFromHour * 3600 - timezoneOffsetHours * 3600
+windowStart = NextAt(returnFromHour)
 if windowStart < GetTimestamp() + 3600 {
     windowStart = windowStart + 24 * 3600
 }
-windowEnd = windowStart + (returnToHour - returnFromHour) * 3600
+windowEnd = windowStart + ((returnToHour - returnFromHour + 24) % 24) * 3600
 returnTarget = Random(windowStart, windowEnd)
+
+// Started by orchestrator.ank with {"returnAt": timestamp}: land at that time instead of the window
+try {
+    params = ScriptParams()
+    if params != nil && params["returnAt"] != nil {
+        returnTarget = params["returnAt"]
+    }
+} catch {
+}
 
 origins = []
 if includeMoons {

@@ -1,0 +1,358 @@
+// Orchestrator, step 1: runs the day by starting the other scripts at the right time.
+// Weekday example (every time is picked at random inside the SETTINGS ranges):
+//   5:00-5:45     createFarmSessions, once
+//   all day       farmSchedule keeps running (it decides when the farmer works and pauses)
+//   14:00-15:30   main fleet (homeworld) leaves with fleetsaveToMoons, recalled 22:30-23:15 (last action of the day)
+//   farm "done"   every raid home -> farm fleets (moons) leave with fleetsaveColonize
+//   7:30-9:00     everything lands; farmSchedule starts farming 5-20 min after the farm fleets
+// Weekend landings are later (before the weekend farm start).
+// Recall arithmetic: landing = 2 x recall - departure, so departure = 2 x recall - landing.
+// Scripts talk through shared storage (PutShared/GetShared, keys prefixed with account and universe):
+//   farmPhase   written by farmSchedule: "<phase>|<day>", "done|<day>" when the day's farming is over
+//   fleetHomeAt written here: timestamp when the farm fleets land, farmSchedule waits for it
+// Run only this one: it stops createFarmSessions' own daily loop if that one is running.
+
+//////////////////////////////////////
+// SETTINGS
+// Times are server time, written [hour, minute].
+
+timezoneOffsetHours = 1             // server time minus UTC
+
+createScript = "createFarmSessions.ank"
+farmScript = "farmSchedule.ank"
+mainSaveScript = "fleetsaveToMoons.ank"     // main fleet: homeworld only, park + recall
+farmSaveScript = "fleetsaveColonize.ank"    // farm fleets: moons, colonize (no night action)
+
+// Morning: farm sessions
+createFrom = [5, 0]
+createTo = [5, 45]
+createLatest = [7, 15]              // started later than this: no new sessions today
+createMaxMinutes = 30               // warn if createFarmSessions is still running after this
+
+// Landing the next morning (both fleets), by the kind of day they land on
+weekdayLandFrom = [7, 30]
+weekdayLandTo = [9, 0]
+weekendLandFrom = [8, 30]           // weekend farming starts 9:00-11:00 and waits for the fleet anyway
+weekendLandTo = [10, 30]
+
+// Main fleet: departure and recall. The departure follows from the other two (2 x recall - landing),
+// so only combinations that fit every range are used.
+mainRecallFrom = [22, 30]
+mainRecallTo = [23, 15]
+mainSendFrom = [14, 0]              // landing on a weekday
+mainSendTo = [15, 30]
+weekendMainSendFrom = [11, 0]       // landing on a weekend day (later landing -> earlier departure)
+weekendMainSendTo = [15, 30]
+
+// Farm fleets: after farmSchedule reports the day is done and every raid is home
+farmSaveLatest = [22, 0]            // farm not done by then: warn and fleetsave anyway
+raidsMaxWaitMinutes = 60            // wait at most this long for the raids, then fleetsave anyway
+checkMinutes = [2, 4]               // how often to look while waiting
+
+//////////////////////////////////////
+// COMMON (same block in every script)
+
+UserName = GetCachedPlayer().PlayerName
+UniverseName = GetUniverseName()
+
+// level: "info" = bot log only | "report" = log + Telegram + Discord | "warn" / "error" = log + Telegram + Discord
+func Notify(level, msg) {
+    text = UserName + " (" + UniverseName + ") ::: " + msg
+    if level == "error" {
+        LogError(text)
+    } else if level == "warn" {
+        LogWarn(text)
+    } else {
+        LogInfo(text)
+    }
+    if level != "info" {
+        SendTelegram(TELEGRAM_CHAT_ID, text)
+        // DISCORD_WEBHOOK comes from the bot settings; try keeps the script alive if it is not set
+        try {
+            if DISCORD_WEBHOOK != "" {
+                SendDiscord(DISCORD_WEBHOOK, text)
+            }
+        } catch {
+        }
+    }
+}
+
+//////////////////////////////////////
+// MAIN
+
+// Integer division (/ always returns a float)
+func IntDiv(a, b) {
+    q = 0
+    for (q + 1) * b <= a {
+        q = q + 1
+    }
+    return q
+}
+
+func ServerSecs() {
+    return GetTimestamp() + timezoneOffsetHours * 3600
+}
+
+// Seconds since server midnight
+func SecOfDay() {
+    return ServerSecs() % 86400
+}
+
+// Day number (same in farmSchedule): tells today's "done" from yesterday's
+func DayNumber() {
+    return IntDiv(ServerSecs(), 86400)
+}
+
+// 0 = Sunday ... 6 = Saturday (1 Jan 1970 was a Thursday)
+func DayOfWeekIn(days) {
+    return (DayNumber() + days + 4) % 7
+}
+
+// Timestamp of today's server midnight
+func Midnight() {
+    return GetTimestamp() - SecOfDay()
+}
+
+func At(hm) {
+    return hm[0] * 3600 + hm[1] * 60
+}
+
+func Hhmm(sec) {
+    sec = sec % 86400
+    h = IntDiv(sec, 3600)
+    m = IntDiv(sec % 3600, 60)
+    text = "" + h + ":"
+    if m < 10 {
+        text = text + "0"
+    }
+    return text + m
+}
+
+func SleepSecs(secs) {
+    if secs > 0 {
+        Sleep(secs * 1000)
+    }
+}
+
+func SleepCheck() {
+    SleepSecs(Random(checkMinutes[0] * 60, checkMinutes[1] * 60))
+}
+
+func SharedKey(name) {
+    return UserName + "|" + UniverseName + "|" + name
+}
+
+// Own storage: remembers what was done today, so a restart does not do it twice
+func DoneToday(what) {
+    v, _ = Get(what)
+    return v == "" + DayNumber()
+}
+
+func MarkDone(what) {
+    Put(what, "" + DayNumber())
+}
+
+func TomorrowIsWeekend() {
+    d = DayOfWeekIn(1)
+    return d == 0 || d == 6
+}
+
+// Tomorrow's landing range, in seconds after today's midnight
+func LandingRange() {
+    if TomorrowIsWeekend() {
+        return [86400 + At(weekendLandFrom), 86400 + At(weekendLandTo)]
+    }
+    return [86400 + At(weekdayLandFrom), 86400 + At(weekdayLandTo)]
+}
+
+// Raids (ATTACK) still in the air, going or coming back
+func RaidsInTheAir() {
+    n = 0
+    flights, _ = GetFleets()
+    for f in flights {
+        if f.Mission == ATTACK {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+func EnsureFarmSchedule() {
+    if IsScriptRunning(farmScript) {
+        return
+    }
+    err = StartScript(farmScript)
+    if err != nil {
+        Notify("error", "❌ Could not start " + farmScript + ": " + err)
+        return
+    }
+    Notify("report", "▶️ " + farmScript + " was not running, started it")
+}
+
+// ---------- Morning: farm sessions ----------
+
+func CreateSessions() {
+    at = Random(At(createFrom), At(createTo))
+    if DoneToday("sessions") {
+        return "already done"
+    }
+    if SecOfDay() > At(createLatest) {
+        return "skipped (too late)"
+    }
+    SleepSecs(at - SecOfDay())
+    // createFarmSessions running on its own daily loop: the orchestrator takes over its timing
+    if IsScriptRunning(createScript) {
+        StopScript(createScript)
+        Notify("info", "Stopped " + createScript + " (its daily loop is replaced by the orchestrator)")
+        Sleep(Random(3000, 8000))
+    }
+    err = StartScript(createScript, {"once": true})
+    if err != nil {
+        Notify("error", "❌ Could not start " + createScript + ": " + err)
+        return "failed"
+    }
+    MarkDone("sessions")
+    began = GetTimestamp()
+    Sleep(60 * 1000)
+    for IsScriptRunning(createScript) {
+        if GetTimestamp() - began > createMaxMinutes * 60 {
+            Notify("warn", "⚠️ " + createScript + " still running after " + createMaxMinutes + " min, carrying on")
+            return "still running"
+        }
+        SleepCheck()
+    }
+    return "created at " + Hhmm(at)
+}
+
+// ---------- Afternoon: main fleet ----------
+
+// Picks [departure, recall, landing] in seconds after today's midnight, or nil when no combination fits.
+// The departure is never earlier than `earliest`.
+func PlanMainFleet(earliest) {
+    land = LandingRange()
+    sendFrom = At(mainSendFrom)
+    sendTo = At(mainSendTo)
+    if TomorrowIsWeekend() {
+        sendFrom = At(weekendMainSendFrom)
+        sendTo = At(weekendMainSendTo)
+    }
+    if sendFrom < earliest {
+        sendFrom = earliest
+    }
+    for i = 0; i < 300; i++ {
+        recall = Random(At(mainRecallFrom), At(mainRecallTo))
+        landing = Random(land[0], land[1])
+        send = 2 * recall - landing
+        if send >= sendFrom && send <= sendTo {
+            return [send, recall, landing]
+        }
+    }
+    return nil
+}
+
+func MainFleetsave() {
+    if DoneToday("mainSave") {
+        return "already done"
+    }
+    plan = PlanMainFleet(SecOfDay() + 300)
+    if plan == nil {
+        Notify("warn", "⚠️ Main fleet: no departure left today that lands in the morning with a recall before " + Hhmm(At(mainRecallTo)) + ", it stays home")
+        return "skipped (too late)"
+    }
+    landingTs = Midnight() + plan[2]
+    Notify("info", "Main fleet: leaves " + Hhmm(plan[0]) + ", recall ~" + Hhmm(plan[1]) + ", lands " + Hhmm(plan[2]))
+    // fleetsaveToMoons waits 1-5 min before sending: start it a few minutes early
+    SleepSecs(plan[0] - 180 - SecOfDay())
+    if IsScriptRunning(mainSaveScript) {
+        Notify("warn", "⚠️ " + mainSaveScript + " is still running (last night's recall?), main fleet stays home")
+        return "skipped (still running)"
+    }
+    err = StartScript(mainSaveScript, {"homeworldOnly": true, "returnAt": landingTs})
+    if err != nil {
+        Notify("error", "❌ Could not start " + mainSaveScript + ": " + err)
+        return "failed"
+    }
+    MarkDone("mainSave")
+    return "leaves " + Hhmm(plan[0]) + ", recall ~" + Hhmm(plan[1]) + ", lands " + Hhmm(plan[2])
+}
+
+// ---------- Evening: farm fleets ----------
+
+func FarmDoneToday() {
+    v, _ = GetShared(SharedKey("farmPhase"))
+    return v == "done|" + DayNumber()
+}
+
+func FarmFleetsave() {
+    if DoneToday("farmSave") {
+        return "already done"
+    }
+    if SecOfDay() > At(farmSaveLatest) {
+        return "skipped (too late)"
+    }
+    for !FarmDoneToday() {
+        if SecOfDay() > At(farmSaveLatest) {
+            Notify("warn", "⚠️ farmSchedule has not finished the day by " + Hhmm(At(farmSaveLatest)) + ", fleetsave anyway")
+            break
+        }
+        SleepCheck()
+    }
+    // farmSchedule has paused the farmer by now; make sure nothing new leaves
+    PauseFarmingBot()
+    began = GetTimestamp()
+    raids = RaidsInTheAir()
+    for raids > 0 {
+        if GetTimestamp() - began > raidsMaxWaitMinutes * 60 {
+            Notify("warn", "⚠️ " + raids + " raid(s) still in the air after " + raidsMaxWaitMinutes + " min, fleetsave anyway (they land after it)")
+            break
+        }
+        Notify("info", raids + " raid(s) in the air, waiting for them before the fleetsave")
+        SleepCheck()
+        raids = RaidsInTheAir()
+    }
+    Sleep(Random(60, 300) * 1000)    // "looking at the overview" before sending
+
+    if IsScriptRunning(farmSaveScript) {
+        Notify("warn", "⚠️ " + farmSaveScript + " is already running, no farm fleetsave")
+        return "skipped (still running)"
+    }
+    land = LandingRange()
+    landing = Random(land[0], land[1])
+    landingTs = Midnight() + landing
+    err = StartScript(farmSaveScript, {"returnAt": landingTs})
+    if err != nil {
+        Notify("error", "❌ Could not start " + farmSaveScript + ": " + err)
+        return "failed"
+    }
+    // farmSchedule starts tomorrow's farming only after this
+    PutShared(SharedKey("fleetHomeAt"), "" + landingTs)
+    MarkDone("farmSave")
+    return "left " + Hhmm(SecOfDay()) + ", lands " + Hhmm(landing)
+}
+
+// ---------- Start ----------
+
+// List the scripts the bot knows, to check the names in SETTINGS
+try {
+    names = ""
+    for s in GetScripts() {
+        names = names + " | " + s
+    }
+    Notify("info", "Scripts on the account:" + names)
+} catch {
+}
+
+Notify("report", "🎛️ Orchestrator started at " + Hhmm(SecOfDay()))
+EnsureFarmSchedule()
+
+for {
+    sessions = CreateSessions()
+    EnsureFarmSchedule()
+    mainText = MainFleetsave()
+    EnsureFarmSchedule()
+    farmText = FarmFleetsave()
+    Notify("report", "🎛️ Day: sessions " + sessions + " | main fleet " + mainText + " | farm fleets " + farmText)
+
+    // Wake a few minutes after midnight; each step then waits for its own time
+    SleepSecs(86400 - SecOfDay() + Random(60, 600))
+}

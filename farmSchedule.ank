@@ -46,6 +46,12 @@ spiesPerStretch = [20, 60]
 checkEveryMinutes = [4, 8]
 reportPages = [2, 6, 12]            // pages of reports read per check: more only when they are all new
 
+// --- orchestrator.ank ---
+// The day's phase is written to shared storage, so the orchestrator knows when farming is over.
+// When the orchestrator says when the farm fleets land (fleetsave), farming starts this many
+// minutes after them, even if the day's start time is earlier.
+fleetHomeMinutes = [5, 20]
+
 //////////////////////////////////////
 // COMMON (same block in every script)
 
@@ -137,6 +143,50 @@ func SleepSecs(secs) {
 
 func WaitUntil(sec) {
     SleepSecs(sec - SecOfDay())
+}
+
+func SharedKey(name) {
+    return UserName + "|" + UniverseName + "|" + name
+}
+
+// Tells orchestrator.ank where the day is: "<phase>|<day number>"
+func SetPhase(phase) {
+    try {
+        PutShared(SharedKey("farmPhase"), phase + "|" + IntDiv(ServerSecs(), 86400))
+    } catch {
+    }
+}
+
+// "1795000000" -> 1795000000 (there is no int()); 0 when it is not a number
+func ParseInt(s) {
+    digits = {"0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9}
+    n = 0
+    for i = 0; i < len(s); i++ {
+        d = digits[s[i:i+1]]
+        if d == nil {
+            return 0
+        }
+        n = n * 10 + d
+    }
+    return n
+}
+
+// If the farm fleets are still flying home (fleetHomeAt, written by orchestrator.ank),
+// waits until they land plus a few minutes
+func WaitForFleet() {
+    home = 0
+    try {
+        v, _ = GetShared(SharedKey("fleetHomeAt"))
+        home = ParseInt("" + v)
+    } catch {
+    }
+    wait = home - GetTimestamp()
+    if wait <= 0 || wait > 6 * 3600 {
+        return
+    }
+    wait = wait + Random(fleetHomeMinutes[0] * 60, fleetHomeMinutes[1] * 60)
+    Notify("info", "Farm fleets still flying home, farming starts in " + ShortDur(wait))
+    SleepSecs(wait)
 }
 
 func CapReached() {
@@ -247,6 +297,7 @@ func Work(minutes, maxSecs) {
     } else {
         StartFarmingBot()
     }
+    SetPhase("farming")
     began = GetTimestamp()
     endAt = began + secs
     stretchAttacks = 0
@@ -283,6 +334,7 @@ func Pause(label, minutes, maxSecs) {
     }
     Notify("info", label + " for " + ShortDur(secs))
     PauseFarmingBot()
+    SetPhase(label)
     Sleep(secs * 1000)
 }
 
@@ -315,7 +367,9 @@ func WorkDay() {
         longBreakAt = Random(start + 3600, end - 2 * 3600)
         plan = plan + ", long break after " + Hhmm(longBreakAt)
     }
+    SetPhase("waiting")
     WaitUntil(start)
+    WaitForFleet()
     Notify("report", "☀️ Weekday: " + plan)
 
     Cycles(lunch, workMinutes, breakMinutes)
@@ -340,7 +394,9 @@ func WeekendDay(label) {
         return false
     }
     caps = PickCaps(true)
+    SetPhase("waiting")
     WaitUntil(start)
+    WaitForFleet()
     Notify("report", "☀️ " + label + ": farming " + Hhmm(start) + "–" + Hhmm(end) + " with long gaps, " + caps)
     Cycles(end, weekendWorkMinutes, weekendBreakMinutes)
     return true
@@ -364,7 +420,9 @@ func QuietDay(label) {
         if SecOfDay() > at {
             continue
         }
+        SetPhase("waiting")
         WaitUntil(at)
+        WaitForFleet()
         Work(quietWorkMinutes, slotEnd - SecOfDay())
     }
     return true
@@ -395,6 +453,7 @@ for {
 
     // --- Night: farmer paused until tomorrow ---
     PauseFarmingBot()
+    SetPhase("done")
     if played {
         Notify("report", "😴 Day finished at " + Hhmm(SecOfDay()) + ", farmed " + ShortDur(workedSecs) + ": " + dayAttacks + " raids, " + daySpies + " espionages. Farming paused until tomorrow")
     }
