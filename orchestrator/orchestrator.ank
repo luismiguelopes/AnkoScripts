@@ -5,7 +5,7 @@
 //   14:00-15:30   main fleet (homeworld) leaves with fleetsaveToMoons, recalled 22:30-23:15 (last action of the day)
 //   farm "done"   every raid home -> farm fleets (moons) leave with fleetsaveColonize
 //   7:30-9:00     everything lands; farmSchedule starts farming 5-20 min after the farm fleets
-// Weekend landings are later (before the weekend farm start).
+// Weekend and holiday landings are later (10:00-11:30).
 // Recall arithmetic: landing = 2 x recall - departure, so departure = 2 x recall - landing.
 // Scripts talk through shared storage (PutShared/GetShared, keys prefixed with account and universe):
 //   farmPhase   written by farmSchedule: "<phase>|<day>", "done|<day>" when the day's farming is over
@@ -17,6 +17,10 @@
 // Times are server time, written [hour, minute].
 
 timezoneOffsetHours = 1             // server time minus UTC
+
+// Holidays (Portugal, national), played like weekend days: "MM-DD" every year, "YYYY-MM-DD" once
+holidays = ["01-01", "04-25", "05-01", "06-10", "08-15", "10-05", "11-01", "12-01", "12-08", "12-25",
+    "2026-04-03", "2026-06-04", "2027-03-26", "2027-05-27"]     // Good Friday and Corpus Christi, 2026 and 2027
 
 createScript = "createFarmSessions.ank"
 farmScript = "farmSchedule.ank"
@@ -32,8 +36,8 @@ createMaxMinutes = 30               // warn if createFarmSessions is still runni
 // Landing the next morning (both fleets), by the kind of day they land on
 weekdayLandFrom = [7, 30]
 weekdayLandTo = [9, 0]
-weekendLandFrom = [8, 30]           // weekend farming starts 9:00-11:00 and waits for the fleet anyway
-weekendLandTo = [10, 30]
+weekendLandFrom = [10, 0]           // weekends and holidays; farming waits for the fleet anyway
+weekendLandTo = [11, 30]
 
 // Main fleet: departure and recall. The departure follows from the other two (2 x recall - landing),
 // so only combinations that fit every range are used.
@@ -41,7 +45,7 @@ mainRecallFrom = [22, 30]
 mainRecallTo = [23, 15]
 mainSendFrom = [14, 0]              // landing on a weekday
 mainSendTo = [15, 30]
-weekendMainSendFrom = [11, 0]       // landing on a weekend day (later landing -> earlier departure)
+weekendMainSendFrom = [11, 0]       // landing on a weekend day or holiday (later landing -> earlier departure)
 weekendMainSendTo = [15, 30]
 
 // Farm fleets: after farmSchedule reports the day is done and every raid is home
@@ -108,6 +112,45 @@ func DayOfWeekIn(days) {
     return (DayNumber() + days + 4) % 7
 }
 
+// "YYYY-MM-DD" and "MM-DD" of a day number (days since 1 Jan 1970), no date library in Anko
+func DateOf(day) {
+    z = day + 719468
+    era = IntDiv(z, 146097)
+    doe = z - era * 146097
+    yoe = IntDiv(doe - IntDiv(doe, 1460) + IntDiv(doe, 36524) - IntDiv(doe, 146096), 365)
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + IntDiv(yoe, 4) - IntDiv(yoe, 100))
+    mp = IntDiv(5 * doy + 2, 153)
+    d = doy - IntDiv(153 * mp + 2, 5) + 1
+    m = mp - 9
+    if mp < 10 {
+        m = mp + 3
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    md = Pad2(m) + "-" + Pad2(d)
+    return ["" + y + "-" + md, md]
+}
+
+func Pad2(n) {
+    if n < 10 {
+        return "0" + n
+    }
+    return "" + n
+}
+
+// Holidays are played like weekend days
+func IsHoliday(day) {
+    date = DateOf(day)
+    for h in holidays {
+        if h == date[0] || h == date[1] {
+            return true
+        }
+    }
+    return false
+}
+
 // Timestamp of today's server midnight
 func Midnight() {
     return GetTimestamp() - SecOfDay()
@@ -152,14 +195,14 @@ func MarkDone(what) {
     Put(what, "" + DayNumber())
 }
 
-func TomorrowIsWeekend() {
+func TomorrowIsDayOff() {
     d = DayOfWeekIn(1)
-    return d == 0 || d == 6
+    return d == 0 || d == 6 || IsHoliday(DayNumber() + 1)
 }
 
 // Tomorrow's landing range, in seconds after today's midnight
 func LandingRange() {
-    if TomorrowIsWeekend() {
+    if TomorrowIsDayOff() {
         return [86400 + At(weekendLandFrom), 86400 + At(weekendLandTo)]
     }
     return [86400 + At(weekdayLandFrom), 86400 + At(weekdayLandTo)]
@@ -232,7 +275,7 @@ func PlanMainFleet(earliest) {
     land = LandingRange()
     sendFrom = At(mainSendFrom)
     sendTo = At(mainSendTo)
-    if TomorrowIsWeekend() {
+    if TomorrowIsDayOff() {
         sendFrom = At(weekendMainSendFrom)
         sendTo = At(weekendMainSendTo)
     }

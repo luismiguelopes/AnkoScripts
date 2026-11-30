@@ -4,6 +4,10 @@
 
 timezoneOffsetHours = 1             // server time minus UTC
 
+// Holidays (Portugal, national), played like weekend days: "MM-DD" every year, "YYYY-MM-DD" once
+holidays = ["01-01", "04-25", "05-01", "06-10", "08-15", "10-05", "11-01", "12-01", "12-08", "12-25",
+    "2026-04-03", "2026-06-04", "2027-03-26", "2027-05-27"]     // Good Friday and Corpus Christi, 2026 and 2027
+
 // --- Weekdays (remote work, laptop always next to me) ---
 startFrom = [7, 30]                 // first look at the game between startFrom and startTo
 startTo = [8, 15]
@@ -115,6 +119,45 @@ func SecOfDay() {
 func DayOfWeek() {
     s = ServerSecs()
     return (IntDiv(s, 86400) + 4) % 7
+}
+
+// "YYYY-MM-DD" and "MM-DD" of a day number (days since 1 Jan 1970), no date library in Anko
+func DateOf(day) {
+    z = day + 719468
+    era = IntDiv(z, 146097)
+    doe = z - era * 146097
+    yoe = IntDiv(doe - IntDiv(doe, 1460) + IntDiv(doe, 36524) - IntDiv(doe, 146096), 365)
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + IntDiv(yoe, 4) - IntDiv(yoe, 100))
+    mp = IntDiv(5 * doy + 2, 153)
+    d = doy - IntDiv(153 * mp + 2, 5) + 1
+    m = mp - 9
+    if mp < 10 {
+        m = mp + 3
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    md = Pad2(m) + "-" + Pad2(d)
+    return ["" + y + "-" + md, md]
+}
+
+func Pad2(n) {
+    if n < 10 {
+        return "0" + n
+    }
+    return "" + n
+}
+
+// Holidays are played like weekend days
+func IsHoliday(day) {
+    date = DateOf(day)
+    for h in holidays {
+        if h == date[0] || h == date[1] {
+            return true
+        }
+    }
+    return false
 }
 
 func At(hm) {
@@ -445,6 +488,8 @@ for {
     played = false
     if dow == 0 || dow == 6 {
         played = WeekendDay("Weekend")
+    } else if IsHoliday(IntDiv(ServerSecs(), 86400)) {
+        played = WeekendDay("Holiday")
     } else if Random(1, 100) <= dayOffChance {
         played = WeekendDay("Day off")
     } else {
