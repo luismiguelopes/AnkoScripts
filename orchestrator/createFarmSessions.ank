@@ -252,10 +252,10 @@ func CreateSession(chunk) {
     s.SetMinimumStorageToIgnore(5, 5, 5)
     s.SetMinimumPlayerRank(minimumPlayerRank)
     s.SetEspionageProbeRaids(false)
-    // Raid ships: pathfinders first, then small cargos when they run short, then large cargos
+    // Raid ships: small cargos first, large cargos when they run short; no pathfinders
     // (a raid never mixes two types)
-    s.SetUsePathfinders(true)
-    s.SetSmallCargosFirst(false)
+    s.SetUsePathfinders(false)
+    s.SetSmallCargosFirst(true)
     s.SetBackupCargos(SMALLCARGO, LARGECARGO)
     // Probes and raids leave from the origin of this session, never from the nearest celestial
     // (in Kepler both flags are the same mode, so both are set to false)
