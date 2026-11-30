@@ -49,7 +49,8 @@ spyDelayMin = [1500, 3000]      // pause between two espionages: min picked betw
 spyDelayMax = [4000, 8000]      // ...and max picked between these
 systemDelayMin = [2000, 4000]   // pause when moving to the next system
 systemDelayMax = [5000, 10000]
-farmMaxSlots = [6, 10]          // fleet slots the farmer may use, picked every day ([0, 0] = leave as it is)
+farmMaxSlots = [0, 0]           // fleet slots the farmer may use, picked every day ([0, 0] = leave as it is:
+                                // the user gives the farmer every slot, set once in the bot)
 
 //////////////////////////////////////
 // COMMON (same block in every script)
