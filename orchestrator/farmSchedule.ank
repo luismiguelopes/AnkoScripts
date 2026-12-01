@@ -214,21 +214,36 @@ func ParseInt(s) {
     return n
 }
 
-// If the farm fleets are still flying home (fleetHomeAt, written by orchestrator.ank),
-// waits until they land plus a few minutes
-func WaitForFleet() {
-    home = 0
+// Timestamp stored by orchestrator.ank under a shared key, 0 when there is none
+func SharedTime(key) {
+    t = 0
     try {
-        v, _ = GetShared(SharedKey("fleetHomeAt"))
-        home = ParseInt("" + v)
+        v, _ = GetShared(SharedKey(key))
+        t = ParseInt("" + v)
     } catch {
     }
-    wait = home - GetTimestamp()
-    if wait <= 0 || wait > 6 * 3600 {
+    return t
+}
+
+// Waits while the farm fleets fly home (fleetHomeAt: landing plus a few minutes) and, on Brain days,
+// until farmNotBefore (the Brain goes first). Both written by orchestrator.ank; old values are ignored.
+func WaitForFleet() {
+    wait = 0
+    why = ""
+    home = SharedTime("fleetHomeAt") - GetTimestamp()
+    if home > 0 && home <= 6 * 3600 {
+        wait = home + Random(fleetHomeMinutes[0] * 60, fleetHomeMinutes[1] * 60)
+        why = "Farm fleets still flying home"
+    }
+    brain = SharedTime("farmNotBefore") - GetTimestamp()
+    if brain > wait && brain <= 6 * 3600 {
+        wait = brain
+        why = "Brain first"
+    }
+    if wait <= 0 {
         return
     }
-    wait = wait + Random(fleetHomeMinutes[0] * 60, fleetHomeMinutes[1] * 60)
-    Notify("info", "Farm fleets still flying home, farming starts in " + ShortDur(wait))
+    Notify("info", why + ", farming starts in " + ShortDur(wait))
     SleepSecs(wait)
 }
 

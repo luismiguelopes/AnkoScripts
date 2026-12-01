@@ -1,6 +1,7 @@
-// Orchestrator, step 1: runs the day by starting the other scripts at the right time.
+// Orchestrator, steps 1-2: runs the day by starting the other scripts at the right time.
 // Weekday example (every time is picked at random inside the SETTINGS ranges):
 //   5:00-5:45     createFarmSessions, once
+//   landing+5-20  Brain on for about an hour, every 1-3 days; farming waits 15-25 min after it
 //   all day       farmSchedule keeps running (it decides when the farmer works and pauses)
 //   14:00-15:30   main fleet (homeworld) leaves with fleetsaveToMoons, recalled 22:30-23:15 (last action of the day)
 //   farm "done"   every raid home -> farm fleets (moons) leave with fleetsaveColonize
@@ -10,6 +11,7 @@
 // Scripts talk through shared storage (PutShared/GetShared, keys prefixed with account and universe):
 //   farmPhase   written by farmSchedule: "<phase>|<day>", "done|<day>" when the day's farming is over
 //   fleetHomeAt written here: timestamp when the farm fleets land, farmSchedule waits for it
+//   farmNotBefore written here on Brain days: farmSchedule does not farm before this timestamp
 // Run only this one: it stops createFarmSessions' own daily loop if that one is running.
 
 //////////////////////////////////////
@@ -32,6 +34,14 @@ createFrom = [5, 0]
 createTo = [5, 45]
 createLatest = [7, 15]              // started later than this: no new sessions today
 createMaxMinutes = 30               // warn if createFarmSessions is still running after this
+
+// Morning: Brain, the first thing after the fleets land (no function shows lifeform research
+// under way, so it is not checked: the Brain simply does nothing on a busy slot)
+brainEveryDays = [1, 3]             // after a Brain day the next one comes 1-3 days later
+brainDelayMinutes = [5, 20]         // after the landing, or after the orchestrator starts if later
+brainOnMinutes = [55, 65]           // then StopBrain (earlier if the main fleet leaves first)
+brainLatest = [20, 0]               // Brain not started by then: none today
+farmAfterBrainMinutes = [15, 25]    // farming starts this long after the Brain
 
 // Landing the next morning (both fleets), by the kind of day they land on
 weekdayLandFrom = [7, 30]
@@ -267,6 +277,118 @@ func CreateSessions() {
     return "created at " + Hhmm(at)
 }
 
+// ---------- Morning: Brain ----------
+
+brainAt = 0             // today's Brain time (timestamp), 0 = no Brain today
+brainOn = false
+brainOffAt = 0
+brainText = ""
+homeLandings = []       // timestamps of the next landings, set by the fleetsaves
+startedAt = GetTimestamp()
+
+func TodayIsDayOff() {
+    d = DayOfWeekIn(0)
+    return d == 0 || d == 6 || IsHoliday(DayNumber())
+}
+
+// "brainNext" holds the next Brain day; it is not a Brain day while that is still ahead
+func BrainDay() {
+    v, _ = Get("brainNext")
+    for k = 1; k <= brainEveryDays[1]; k++ {
+        if v == "" + (DayNumber() + k) {
+            return false
+        }
+    }
+    return true
+}
+
+// Picks today's Brain time and tells farmSchedule when it may farm
+func PlanBrain() {
+    brainAt = 0
+    landings = homeLandings
+    homeLandings = []
+    if DoneToday("brain") {
+        return "already done"
+    }
+    if !BrainDay() {
+        return "not today"
+    }
+    // Last landing tonight; unknown (restart, fleetsave skipped) -> end of today's landing window
+    home = Midnight() + At(weekdayLandTo)
+    if TodayIsDayOff() {
+        home = Midnight() + At(weekendLandTo)
+    }
+    latest = 0
+    for t in landings {
+        if t > latest && t >= Midnight() && t < Midnight() + 86400 {
+            latest = t
+        }
+    }
+    if latest > 0 {
+        home = latest
+    }
+    base = home
+    if startedAt > base {
+        base = startedAt
+    }
+    if GetTimestamp() > base {
+        base = GetTimestamp()
+    }
+    at = base + Random(brainDelayMinutes[0] * 60, brainDelayMinutes[1] * 60)
+    if at - Midnight() > At(brainLatest) {
+        return "skipped (too late)"
+    }
+    brainAt = at
+    farmAt = brainAt + Random(farmAfterBrainMinutes[0] * 60, farmAfterBrainMinutes[1] * 60)
+    PutShared(SharedKey("farmNotBefore"), "" + farmAt)
+    Notify("info", "Brain at " + Hhmm(brainAt - Midnight()) + ", farming not before " + Hhmm(farmAt - Midnight()))
+    return "planned " + Hhmm(brainAt - Midnight())
+}
+
+func BrainStart() {
+    if brainAt == 0 {
+        return
+    }
+    SleepSecs(brainAt - GetTimestamp())
+    err = StartBrain()
+    if err != nil {
+        Notify("warn", "⚠️ Could not start the Brain: " + err)
+        brainText = "failed"
+        return
+    }
+    MarkDone("brain")
+    Put("brainNext", "" + (DayNumber() + Random(brainEveryDays[0], brainEveryDays[1])))
+    Put("brainOnDay", "" + DayNumber())
+    brainOn = true
+    brainOffAt = GetTimestamp() + Random(brainOnMinutes[0] * 60, brainOnMinutes[1] * 60)
+    brainText = "on " + Hhmm(SecOfDay())
+    Notify("info", "🧠 Brain on until ~" + Hhmm(brainOffAt - Midnight()))
+}
+
+func BrainStop(reason) {
+    if !brainOn {
+        return
+    }
+    err = StopBrain()
+    if err != nil {
+        Notify("warn", "⚠️ Could not stop the Brain: " + err)
+    }
+    brainOn = false
+    brainOffAt = 0
+    Put("brainOnDay", "")
+    brainText = brainText + ", off " + Hhmm(SecOfDay()) + reason
+    Notify("info", "🧠 Brain off" + reason)
+}
+
+// Sleeps until a timestamp, stopping the Brain on the way when its hour is up
+func WaitUntil(ts) {
+    if brainOn && brainOffAt < ts {
+        SleepSecs(brainOffAt - GetTimestamp())
+        BrainStop("")
+    }
+    SleepSecs(ts - GetTimestamp())
+}
+
 // ---------- Afternoon: main fleet ----------
 
 // Picks [departure, recall, landing] in seconds after today's midnight, or nil when no combination fits.
@@ -303,9 +425,11 @@ func MainFleetsave() {
         return "skipped (too late)"
     }
     landingTs = Midnight() + plan[2]
+    homeLandings += landingTs
     Notify("info", "Main fleet: leaves " + Hhmm(plan[0]) + ", recall ~" + Hhmm(plan[1]) + ", lands " + Hhmm(plan[2]))
     // fleetsaveToMoons waits 1-5 min before sending: start it a few minutes early
-    SleepSecs(plan[0] - 180 - SecOfDay())
+    WaitUntil(Midnight() + plan[0] - 180)
+    BrainStop(" (main fleet leaving)")
     if IsScriptRunning(mainSaveScript) {
         Notify("warn", "⚠️ " + mainSaveScript + " is still running (last night's recall?), main fleet stays home")
         return "skipped (still running)"
@@ -369,6 +493,7 @@ func FarmFleetsave() {
     }
     // farmSchedule starts tomorrow's farming only after this
     PutShared(SharedKey("fleetHomeAt"), "" + landingTs)
+    homeLandings += landingTs
     MarkDone("farmSave")
     return "left " + Hhmm(SecOfDay()) + ", lands " + Hhmm(landing)
 }
@@ -388,13 +513,32 @@ try {
 Notify("report", "🎛️ Orchestrator started at " + Hhmm(SecOfDay()))
 EnsureFarmSchedule()
 
+// Brain left on by a previous run: today's is stopped in a while, an older one now
+onDay, _ = Get("brainOnDay")
+if onDay == "" + DayNumber() {
+    brainOn = true
+    brainOffAt = GetTimestamp() + Random(10, 30) * 60
+    brainText = "on before the restart"
+} else if onDay != "" && onDay != nil {
+    StopBrain()
+    Put("brainOnDay", "")
+}
+
 for {
+    if !brainOn {
+        brainText = PlanBrain()
+    }
     sessions = CreateSessions()
     EnsureFarmSchedule()
+    BrainStart()
     mainText = MainFleetsave()
+    if brainOn {
+        SleepSecs(brainOffAt - GetTimestamp())
+        BrainStop("")
+    }
     EnsureFarmSchedule()
     farmText = FarmFleetsave()
-    Notify("report", "🎛️ Day: sessions " + sessions + " | main fleet " + mainText + " | farm fleets " + farmText)
+    Notify("report", "🎛️ Day: sessions " + sessions + " | Brain " + brainText + " | main fleet " + mainText + " | farm fleets " + farmText)
 
     // Wake a few minutes after midnight; each step then waits for its own time
     SleepSecs(86400 - SecOfDay() + Random(60, 600))
