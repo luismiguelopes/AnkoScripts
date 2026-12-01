@@ -56,10 +56,14 @@ func Dump(coord, label, value, err) {
 }
 
 planets = []
-for p in GetPlanets() {
+for p in GetCachedPlanets() {
     if onlyPlanet == "" || "" + p.GetCoordinate() == onlyPlanet {
         planets += p
     }
+}
+if len(planets) == 0 {
+    Notify("warn", "⚠️ probeLfInProgress: no planet found (bot stopped? onlyPlanet = \"" + onlyPlanet + "\"). Nothing probed")
+    Exit()
 }
 Notify("report", "🔎 probeLfInProgress started: " + len(planets) + " planet(s), results in the bot log ([probe] lines)")
 
