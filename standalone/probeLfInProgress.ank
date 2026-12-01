@@ -55,9 +55,15 @@ func Dump(coord, label, value, err) {
     }
 }
 
+// A coordinate printed as text is not "4:278:6", so onlyPlanet is looked up instead of compared
 planets = []
-for p in GetCachedPlanets() {
-    if onlyPlanet == "" || "" + p.GetCoordinate() == onlyPlanet {
+if onlyPlanet != "" {
+    p = GetCachedCelestial(onlyPlanet)
+    if p != nil {
+        planets += p
+    }
+} else {
+    for p in GetCachedPlanets() {
         planets += p
     }
 }
