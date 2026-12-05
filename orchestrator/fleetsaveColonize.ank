@@ -15,6 +15,11 @@ targetPositions = [1, 15]       // planet positions the fleets may be sent to (1
 maxDestinationTries = 6         // when a destination is refused (e.g. player in vacation mode), try this many others:
                                 // the other targetPositions in the same system first, then the systems next to it
 
+// Resources left on each planet/moon after departure (the flight's fuel is paid on top of keepDeuterium)
+keepMetal = 0
+keepCrystal = 0
+keepDeuterium = 500000
+
 // Return time: one common time is picked at random between returnFromHour and returnToHour
 // (bot's clock, which must match the game's; the next window at least 1h away) and every fleet
 // aims for it +/- returnSpread minutes. Summer/winter time is followed automatically.
@@ -99,6 +104,7 @@ func AddAllShips(fleet, ships) {
 // Loads as much as the cargo holds: deuterium first, then crystal, then metal.
 // Replaces SetAllResources(), which left the fleets empty. Call it after the ships are added.
 // The flight's fuel stays on the celestial and its space is kept free in the cargo.
+// keepMetal / keepCrystal / keepDeuterium stay on the celestial (deuterium: on top of the fuel).
 // ships: a ShipsInfos with exactly the ships in the fleet (Cargo() does not accept the fleet builder).
 // Returns the total loaded (0 on error, the fleet still leaves with its ships).
 func LoadAllResources(fleet, celestial, ships) {
@@ -117,14 +123,16 @@ func LoadAllResources(fleet, celestial, ships) {
         return 0
     }
     if space < 0 { space = 0 }
-    d = res.Deuterium - fuel
+    d = res.Deuterium - fuel - keepDeuterium
     if d < 0 { d = 0 }
     if d > space { d = space }
     space = space - d
-    c = res.Crystal
+    c = res.Crystal - keepCrystal
+    if c < 0 { c = 0 }
     if c > space { c = space }
     space = space - c
-    m = res.Metal
+    m = res.Metal - keepMetal
+    if m < 0 { m = 0 }
     if m > space { m = space }
     fleet.SetResources(NewResources(Floor(m), Floor(c), Floor(d)))
     return Floor(m) + Floor(c) + Floor(d)
@@ -530,7 +538,12 @@ for i = 1; i < len(origins); i++ {
     }
 }
 
-Notify("report", "🛡️ FleetSave On Colonize started: " + len(origins) + " origins, all back ~" + HourText(returnTarget) + " (+/-" + returnSpread + " min)")
+keepText = ""
+if keepMetal > 0 { keepText = keepText + " M " + keepMetal }
+if keepCrystal > 0 { keepText = keepText + " C " + keepCrystal }
+if keepDeuterium > 0 { keepText = keepText + " D " + keepDeuterium }
+if keepText != "" { keepText = " | keep" + keepText }
+Notify("report", "🛡️ FleetSave On Colonize started: " + len(origins) + " origins, all back ~" + HourText(returnTarget) + " (+/-" + returnSpread + " min)" + keepText)
 
 sent = 0
 failed = 0
