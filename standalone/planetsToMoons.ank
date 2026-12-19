@@ -149,7 +149,7 @@ for planet in GetCachedPlanets() {
     Sleep(Random(500, 1500))  // Decision delay
     // Occasional short distraction, only between two sends
     if sent > 0 && Random(1, 100) <= 5 {
-        Sleep(Random(3000, 8000))
+        Sleep(Random(3000, 6000))
     }
 
     fleet, err = fleet.SendNow()
