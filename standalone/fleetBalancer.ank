@@ -9,8 +9,8 @@ targets = {
 }
 includeMoons = false
 fleetSpeed = HUNDRED_PERCENT
-minDelay = 8000                 // ms between sends
-maxDelay = 20000
+minDelay = 500                  // ms extra between sends (SendNow already waits 7-9 s after the previous departure)
+maxDelay = 2000
 
 //////////////////////////////////////
 // COMMON (same block in every script)

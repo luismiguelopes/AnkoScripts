@@ -3,8 +3,9 @@
 
 lcPerPlanet = 1000          // Large Cargos to send to each planet
 fleetSpeed = HUNDRED_PERCENT
-minDelay = 8000             // ms between sends (min)
-maxDelay = 20000            // ms between sends (max)
+// Extra pause after each send; SendNow itself already waits 7-9 s after the previous departure
+minDelay = 500              // ms (min)
+maxDelay = 2000             // ms (max)
 
 //////////////////////////////////////
 // COMMON (same block in every script)
@@ -78,8 +79,8 @@ for planet in GetCachedPlanets() {
     Notify("info", "" + lcPerPlanet + " LC ➡️ " + planet.Coordinate)
 
     Sleep(Random(minDelay, maxDelay))
-    if Random(1, 100) > 85 {
-        Sleep(Random(10000, 25000))
+    if Random(1, 100) <= 5 {
+        Sleep(Random(3000, 8000))
     }
 }
 

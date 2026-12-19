@@ -47,6 +47,7 @@ Open a script, adjust the `SETTINGS` block at the top and run it in the bot.
 - **`planetsToHomeworld.ank`** - Brings the Large Cargos from every planet back to the homeworld with all the resources they can carry
 - **`moonsToHomeworld.ank`** - Parks the extra Large/Small Cargos from every moon on the homeworld, keeping a set amount on each moon
 - **`moonsToPlanets.ank`** - Sends all ships and resources from every moon down to its planet, leaving 1000 deuterium on the moon
+- **`moonsToPlanetsLC.ank`** - Sends only the Large Cargos (no resources) from every moon down to its planet
 - **`planetsToMoons.ank`** - Sends all ships and resources from every planet up to its moon (planets without a moon are skipped)
 - **`repatriateNow.ank`** - Runs `moonsToPlanets` and `planetsToMoons` in order, waits for the fleets to land, then calls the bot's repatriate
 - **`resourceCollector.ank`** - Periodically transports resources from planets above a threshold to the homeworld

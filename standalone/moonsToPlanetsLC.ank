@@ -1,0 +1,86 @@
+//////////////////////////////////////
+// SETTINGS
+
+// Sends every Large Cargo from each moon down to its planet (Park), without resources
+
+//////////////////////////////////////
+// COMMON (same block in every script)
+
+UserName = GetCachedPlayer().PlayerName
+UniverseName = GetUniverseName()
+
+// level: "info" = bot log only | "report" = log + Telegram + Discord | "warn" / "error" = log + Telegram + Discord
+func Notify(level, msg) {
+    text = UserName + " (" + UniverseName + ") ::: " + msg
+    if level == "error" {
+        LogError(text)
+    } else if level == "warn" {
+        LogWarn(text)
+    } else {
+        LogInfo(text)
+    }
+    if level != "info" {
+        SendTelegram(TELEGRAM_CHAT_ID, text)
+        // DISCORD_WEBHOOK comes from the bot settings; try keeps the script alive if it is not set
+        try {
+            if DISCORD_WEBHOOK != "" {
+                SendDiscord(DISCORD_WEBHOOK, text)
+            }
+        } catch {
+        }
+    }
+}
+
+//////////////////////////////////////
+// MAIN
+
+Notify("report", "🚀 Moons ➡️ Planets (LC) started")
+
+startedAt = GetTimestamp()
+
+// Pacing: SendNow already waits 7-9 s after the previous departure, so the pauses below
+// only add a little jitter on top of it (no pause after a send, none after the last fleet)
+sent = 0
+failed = 0
+for moon in GetCachedMoons() {
+    origin = moon.Coordinate
+    destination = NewCoordinate(origin.Galaxy, origin.System, origin.Position, PLANET_TYPE)
+
+    allShips, err = GetCachedCelestial(origin).GetShips()
+    if err != nil {
+        failed = failed + 1
+        Notify("error", "Could not read ships on " + origin + ": " + err)
+        continue
+    }
+    lcToSend = allShips.LargeCargo
+    if lcToSend == 0 {
+        Notify("info", "No Large Cargos on " + origin + ", skipping")
+        continue
+    }
+
+    Sleep(Random(500, 1500))  // Human analysis time
+    // Occasional short distraction, only between two sends
+    if sent > 0 && Random(1, 100) <= 5 {
+        Sleep(Random(3000, 8000))
+    }
+
+    fleet = NewFleet()
+    fleet.SetOrigin(origin)
+    fleet.SetDestination(destination)
+    fleet.SetMission(PARK)
+    fleet.AddShips(LARGECARGO, lcToSend)
+    fleet, err = fleet.SendNow()
+
+    if err != nil {
+        failed = failed + 1
+        Notify("error", "🌙 " + origin + " ➡️ 🪐 " + destination + " failed: " + err)
+        Sleep(Random(1000, 2000))
+    } else {
+        sent = sent + 1
+        Notify("info", "🌙 " + origin + " ➡️ 🪐 " + destination + " ::: " + lcToSend + " LC")
+    }
+}
+
+elapsed = GetTimestamp() - startedAt
+elapsedMin = Floor(elapsed / 60)
+Notify("report", "🏁 Moons ➡️ Planets (LC) done. Sent: " + sent + " | Failed: " + failed + " | Time: " + elapsedMin + "m" + Floor(elapsed - elapsedMin * 60) + "s")

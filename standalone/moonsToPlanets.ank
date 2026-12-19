@@ -105,16 +105,18 @@ func LoadAllResources(fleet, celestial, ships, keepDeut) {
 
 Notify("report", "🚀 Moons ➡️ Planets started")
 
-// Simulate initial planning time
-Sleep(Random(3000, 7000))
+startedAt = GetTimestamp()
 
+// Simulate initial planning time
+Sleep(Random(1000, 3000))
+
+// Pacing: SendNow already waits 7-9 s after the previous departure, so the pauses below
+// only add a little jitter on top of it (no pause after a send, none after the last fleet)
 sent = 0
 failed = 0
 for moon in GetCachedMoons() {
     origin = moon.Coordinate
     destination = NewCoordinate(origin.Galaxy, origin.System, origin.Position, PLANET_TYPE)
-
-    Sleep(Random(1500, 3000))  // Human analysis time
 
     celestial = GetCachedCelestial(origin)
     ships, err = celestial.GetShips()
@@ -128,6 +130,8 @@ for moon in GetCachedMoons() {
         continue
     }
 
+    Sleep(Random(500, 1500))  // Human analysis time
+
     fleet = NewFleet()
     fleet.SetOrigin(origin)
     fleet.SetDestination(destination)
@@ -135,7 +139,11 @@ for moon in GetCachedMoons() {
     AddAllShips(fleet, ships)
     loaded = LoadAllResources(fleet, celestial, ships, keepDeuterium)
 
-    Sleep(Random(2000, 4000))  // Decision delay
+    Sleep(Random(500, 1500))  // Decision delay
+    // Occasional short distraction, only between two sends
+    if sent > 0 && Random(1, 100) <= 5 {
+        Sleep(Random(3000, 8000))
+    }
 
     fleet, err = fleet.SendNow()
 
@@ -146,13 +154,9 @@ for moon in GetCachedMoons() {
     } else {
         sent = sent + 1
         Notify("info", "🌙 " + origin + " ➡️ 🪐 " + destination + " ::: all ships + " + loaded + " resources")
-        Sleep(Random(8000, 18000))  // Human delay after sending
-    }
-
-    // Random block delay
-    if Random(1, 100) > 85 {
-        Sleep(Random(10000, 25000))
     }
 }
 
-Notify("report", "🏁 Moons ➡️ Planets done. Sent: " + sent + " | Failed: " + failed)
+elapsed = GetTimestamp() - startedAt
+elapsedMin = Floor(elapsed / 60)
+Notify("report", "🏁 Moons ➡️ Planets done. Sent: " + sent + " | Failed: " + failed + " | Time: " + elapsedMin + "m" + Floor(elapsed - elapsedMin * 60) + "s")

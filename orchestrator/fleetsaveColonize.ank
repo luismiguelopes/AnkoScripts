@@ -37,8 +37,8 @@ toleranceMinutes = 3            // landings within this of the target count as "
 warnMinutes = 15                // report a warning when the best landing is further off than this
 departureLagSecs = 8            // SendNow waits 7-9 s after the previous departure
 
-minDelay = 5000                 // ms between sends
-maxDelay = 20000
+minDelay = 500                  // ms extra between sends (SendNow already waits 7-9 s after the previous departure)
+maxDelay = 2000
 
 //////////////////////////////////////
 // COMMON (same block in every script)
@@ -434,7 +434,7 @@ func FleetSave(origin, returnAt) {
         return ["skipped", ""]
     }
 
-    Sleep(Random(1500, 4000))       // "checking the fleet screen"
+    Sleep(Random(500, 1500))        // "checking the fleet screen"
     plan = PlanRoute(origin, ships, returnAt)
     if plan == nil {
         return ["failed", ""]

@@ -132,7 +132,7 @@ func DoJump(originID, destID, ships, coordFrom, coordTo) {
     } else {
         Notify("error", "Jump failed " + coordFrom + " -> " + coordTo + ": " + err)
     }
-    Sleep(Random(5000, 45000))
+    Sleep(Random(3000, 10000))
     return err == nil
 }
 

@@ -117,7 +117,7 @@ func Harvest() {
             origins[i][1] = origins[i][1] - pf
             sent = sent + 1
             Notify("info", "" + pf + " PF " + origins[i][0] + " ➡️ " + galaxy + ":" + system + ":16 (M " + Dotify(debris.Metal) + " | C " + Dotify(debris.Crystal) + ")")
-            Sleep(Random(3000, 10000))
+            Sleep(Random(1000, 3000))   // SendNow already waits 7-9 s after the previous departure
         }
     }
     Notify("report", "♻️ Debris harvest done. Fleets sent: " + sent + " | Failed: " + failed)

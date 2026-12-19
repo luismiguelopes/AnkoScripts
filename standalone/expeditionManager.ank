@@ -98,7 +98,7 @@ for {
             sentSinceReport = sentSinceReport + 1
             freeExp = freeExp - 1
             freeFleet = freeFleet - 1
-            Sleep(Random(5000, 15000))
+            Sleep(Random(1000, 3000))   // SendNow already waits 7-9 s after the previous departure
         } else {
             failedSinceReport = failedSinceReport + 1
             break

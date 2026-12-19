@@ -69,7 +69,7 @@ func TransferShipsFromMoon(moon, scToKeep, lcToKeep) {
         return "failed"
     }
     Notify("info", "" + origin + " ➡️ " + destination.Coordinate + " ::: LC " + largeToSend + " | SC " + smallToSend)
-    Sleep(Random(1000, 5000))
+    Sleep(Random(500, 2000))     // SendNow already waits 7-9 s after the previous departure
     return "sent"
 }
 

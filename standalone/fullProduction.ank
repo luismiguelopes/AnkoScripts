@@ -4,8 +4,8 @@
 //////////////////////////////////////
 // SETTINGS
 
-minDelay = 4                    // seconds between planets (random between min and max)
-maxDelay = 12
+minDelay = 2                    // seconds between planets (random between min and max)
+maxDelay = 5
 
 //////////////////////////////////////
 // COMMON (same block in every script)
